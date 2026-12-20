@@ -1,0 +1,26 @@
+{
+  "name": "prompt-dj",
+  "version": "1.0.0",
+  "description": "Public Antigravity plugin that turns the prompt box snow bar into a fluid macOS system audio visualizer.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "author": "endorsiVal",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/endorsiVal/PromptDj.git"
+  },
+  "homepage": "https://github.com/endorsiVal/PromptDj#readme",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "validate": "node scripts/install.mjs --validate",
+    "build:audio": "node scripts/build-audio.mjs",
+    "setup": "node scripts/install.mjs",
+    "enable-cdp": "node scripts/enable_cdp.mjs",
+    "status": "node scripts/install.mjs --status",
+    "demo": "node scripts/serve-demo.mjs"
+  }
+}

@@ -1,0 +1,291 @@
+/* PromptDj — Snow-bar Audio Visualizer styles */
+/* Designed to stay invisible when idle, crisp on both Light and Dark themes,
+   and strictly non-blocking for prompt typing, menus, and popovers. */
+
+[data-testid="holiday-snow-overlay"] > canvas.pdj-host-snow-replaced {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+.pdj-overlay-host {
+  position: relative;
+}
+
+.pdj-fallback-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 2;
+  overflow: visible;
+}
+
+.pdj-canvas {
+  position: absolute;
+  left: -14px;
+  top: -128px;
+  width: calc(100% + 28px);
+  height: 142px;
+  pointer-events: none;
+  user-select: none;
+  display: block;
+  z-index: 2;
+}
+
+.pdj-controls {
+  position: absolute;
+  top: -30px;
+  right: 10px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 3px;
+  border-radius: 999px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  font-size: 10.5px;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: rgba(226, 238, 255, 0.94);
+  background: rgba(11, 17, 30, 0.78);
+  border: 1px solid rgba(186, 230, 253, 0.28);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.26);
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity 180ms ease, transform 180ms ease;
+  pointer-events: none;
+}
+
+.pdj-controls[data-light="1"] {
+  color: rgba(15, 23, 42, 0.92);
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(14, 116, 144, 0.24);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.12);
+}
+
+#antigravity\.agentSidePanelInputBox:hover .pdj-controls,
+.surface-composer:hover .pdj-controls,
+.pdj-controls:hover,
+.pdj-controls:focus-within,
+.pdj-controls[data-open="1"],
+.pdj-controls[data-attention="1"] {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+/* Keep native Hide snow button out of the way when PromptDj pill is mounted */
+[data-pdj-mounted="1"] [data-testid="holiday-frost-dismiss-button"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.pdj-pill-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  padding: 4px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.pdj-pill-btn:hover {
+  background: rgba(148, 197, 255, 0.18);
+}
+
+.pdj-controls[data-light="1"] .pdj-pill-btn:hover {
+  background: rgba(2, 132, 199, 0.12);
+}
+
+.pdj-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #94a3b8;
+  transition: background-color 200ms ease, box-shadow 200ms ease;
+}
+
+.pdj-dot[data-state="listening"] {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+}
+
+.pdj-dot[data-state="demo"] {
+  background: #a78bfa;
+  box-shadow: 0 0 8px rgba(167, 139, 250, 0.85);
+}
+
+.pdj-dot[data-state="permission_needed"],
+.pdj-dot[data-state="missing_helper"],
+.pdj-dot[data-state="error"] {
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
+}
+
+.pdj-dot[data-state="paused"] {
+  background: #64748b;
+  box-shadow: none;
+}
+
+.pdj-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  width: 248px;
+  padding: 12px;
+  border-radius: 14px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: rgba(241, 245, 249, 0.98);
+  background: rgba(11, 17, 30, 0.96);
+  border: 1px solid rgba(186, 230, 253, 0.24);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  box-shadow: 0 20px 46px rgba(0, 0, 0, 0.48);
+  z-index: 40;
+  display: none;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pdj-controls[data-light="1"] .pdj-popover {
+  color: rgba(15, 23, 42, 0.96);
+  background: rgba(255, 255, 255, 0.98);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.18);
+}
+
+.pdj-controls[data-open="1"] .pdj-popover {
+  display: flex;
+}
+
+.pdj-pop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pdj-pop-title {
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: -0.01em;
+}
+
+.pdj-pop-badge {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  opacity: 0.92;
+}
+
+.pdj-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pdj-row-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pdj-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.68;
+}
+
+.pdj-seg {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+}
+
+.pdj-seg-5 {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.pdj-chip {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(148, 163, 184, 0.08);
+  color: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 4px 2px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pdj-chip:hover {
+  background: rgba(148, 197, 255, 0.18);
+}
+
+.pdj-chip[aria-pressed="true"] {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: rgba(125, 211, 252, 0.72);
+  font-weight: 600;
+}
+
+.pdj-controls[data-light="1"] .pdj-chip[aria-pressed="true"] {
+  background: rgba(2, 132, 199, 0.14);
+  border-color: rgba(2, 132, 199, 0.55);
+  color: #0369a1;
+}
+
+.pdj-slider {
+  width: 100%;
+  accent-color: #38bdf8;
+  cursor: pointer;
+  height: 4px;
+}
+
+.pdj-hint {
+  font-size: 10.5px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.34);
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pdj-action-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.88);
+  color: #0f172a;
+  cursor: pointer;
+  text-align: center;
+}
+
+.pdj-action-btn:hover {
+  filter: brightness(1.08);
+}

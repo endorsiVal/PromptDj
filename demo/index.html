@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PromptDj — Antigravity Snow Bar Audio Visualizer</title>
+  <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
+  <link rel="stylesheet" href="../src/renderer/visualizer.css" />
+  <style>
+    :root {
+      --bg: #0b0f18;
+      --bg-grad-a: rgba(56, 189, 248, 0.10);
+      --bg-grad-b: rgba(167, 139, 250, 0.08);
+      --panel: #111827;
+      --panel-border: rgba(148, 163, 184, 0.18);
+      --card: #161e2e;
+      --card-border: rgba(148, 163, 184, 0.24);
+      --text: #eef2ff;
+      --muted: #94a3b8;
+      --primary: #38bdf8;
+      --chip-bg: rgba(148, 163, 184, 0.12);
+      --chip-active: rgba(56, 189, 248, 0.22);
+    }
+
+    html[data-theme="light"] {
+      --bg: #f1f5f9;
+      --bg-grad-a: rgba(14, 165, 233, 0.14);
+      --bg-grad-b: rgba(99, 102, 241, 0.10);
+      --panel: #ffffff;
+      --panel-border: rgba(15, 23, 42, 0.12);
+      --card: #ffffff;
+      --card-border: rgba(15, 23, 42, 0.16);
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #0284c7;
+      --chip-bg: rgba(15, 23, 42, 0.06);
+      --chip-active: rgba(2, 132, 199, 0.14);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(ellipse 80% 50% at 20% 0%, var(--bg-grad-a), transparent 65%),
+        radial-gradient(ellipse 70% 45% at 85% 15%, var(--bg-grad-b), transparent 60%),
+        var(--bg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 18px 40px;
+      gap: 18px;
+      transition: background 220ms ease, color 220ms ease;
+    }
+
+    .shell {
+      width: min(760px, 100%);
+      border-radius: 20px;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.34);
+      overflow: visible;
+    }
+
+    html[data-theme="light"] .shell {
+      box-shadow: 0 22px 54px rgba(15, 23, 42, 0.10);
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--panel-border);
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 650;
+      font-size: 14px;
+      letter-spacing: -0.015em;
+    }
+
+    .brand img {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+    }
+
+    .badge {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--muted);
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--chip-bg);
+    }
+
+    .chat-body {
+      padding: 22px 24px 136px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-height: 220px;
+    }
+
+    .msg {
+      max-width: 78%;
+      padding: 10px 14px;
+      border-radius: 14px;
+      font-size: 13.5px;
+      line-height: 1.5;
+    }
+
+    .msg.user {
+      align-self: flex-end;
+      background: rgba(56, 189, 248, 0.15);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+    }
+
+    .msg.ai {
+      align-self: flex-start;
+      color: var(--muted);
+      background: var(--chip-bg);
+    }
+
+    .composer-wrap {
+      padding: 0 22px 22px;
+    }
+
+    /* Matches Antigravity v2.38+ composer DOM hierarchy */
+    #antigravity\.agentSidePanelInputBox.surface-composer {
+      position: relative;
+      z-index: auto;
+    }
+
+    [data-testid="holiday-snow-overlay"] {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      height: 0;
+      z-index: 2;
+      contain: layout;
+      pointer-events: none;
+    }
+
+    [data-testid="holiday-snow-overlay"] > canvas.native-host-snow {
+      position: absolute;
+      left: -16px;
+      top: -101px;
+      width: calc(100% + 32px);
+      height: 124px;
+      pointer-events: none;
+    }
+
+    [data-testid="holiday-frost-dismiss-button"] {
+      position: absolute;
+      top: -28px;
+      right: 8px;
+      z-index: 3;
+      border: 1px solid var(--panel-border);
+      background: var(--card);
+      color: var(--muted);
+      font-size: 11px;
+      border-radius: 999px;
+      padding: 3px 8px;
+      opacity: 0.65;
+    }
+
+    .surface-composer-card {
+      position: relative;
+      z-index: 1;
+      border-radius: 16px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      padding: 14px 16px 12px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.16);
+    }
+
+    .surface-composer-card textarea {
+      width: 100%;
+      border: 0;
+      outline: 0;
+      resize: none;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+      font-size: 14px;
+      line-height: 1.45;
+      min-height: 44px;
+    }
+
+    .composer-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 8px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .send-pill {
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: var(--primary);
+      color: #0b1120;
+      font-weight: 600;
+      border: 0;
+      cursor: pointer;
+    }
+
+    .deck {
+      width: min(760px, 100%);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      border-radius: 16px;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
+    }
+
+    .group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--panel-border);
+      background: var(--chip-bg);
+      color: var(--text);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 11px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+
+    .btn:hover { background: var(--chip-active); }
+    .btn[aria-pressed="true"] {
+      background: var(--chip-active);
+      border-color: var(--primary);
+      font-weight: 600;
+    }
+
+    .btn.primary {
+      background: var(--primary);
+      color: #0b1120;
+      border-color: transparent;
+      font-weight: 600;
+    }
+
+    html[data-theme="light"] .btn.primary,
+    html[data-theme="light"] .send-pill {
+      color: #ffffff;
+    }
+
+    .note {
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+      max-width: 680px;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell" id="shell">
+    <div class="topbar">
+      <div class="brand">
+        <img src="../assets/logo.svg" alt="PromptDj" />
+        <span>PromptDj</span>
+        <span class="badge">Live Snow Bar Preview</span>
+      </div>
+      <div class="group">
+        <button class="btn" id="toggle-snow" aria-pressed="true">Seasonal Snow: On</button>
+        <button class="btn" id="toggle-theme">Light Mode</button>
+      </div>
+    </div>
+
+    <div class="chat-body">
+      <div class="msg user">Turn the Antigravity snow bar into a fluid Mac system audio visualizer.</div>
+      <div class="msg ai">Hover over the prompt box below to switch between <b>Drift</b>, <b>Flurry</b>, <b>Aurora</b>, and <b>Pulse</b>, pick a palette, or adjust sensitivity. Use the synth deck underneath to test beats with or without audio.</div>
+    </div>
+
+    <div class="composer-wrap">
+      <div id="antigravity.agentSidePanelInputBox" class="surface-composer">
+        <div data-testid="holiday-snow-overlay" id="native-snow-overlay">
+          <canvas class="native-host-snow" width="600" height="124"></canvas>
+          <button type="button" data-testid="holiday-frost-dismiss-button">Hide snow</button>
+        </div>
+        <div class="surface-composer-card">
+          <textarea placeholder="Ask Antigravity anything while the snow dances to your music..."></textarea>
+          <div class="composer-footer">
+            <span>macOS Core Audio Tap · 100% in-memory FFT</span>
+            <button type="button" class="send-pill" id="drop-btn">Drop Beat</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="deck">
+    <div class="group" id="preset-btns">
+      <button class="btn" data-preset="drift" aria-pressed="true">Drift</button>
+      <button class="btn" data-preset="flurry" aria-pressed="false">Flurry</button>
+      <button class="btn" data-preset="aurora" aria-pressed="false">Aurora</button>
+      <button class="btn" data-preset="pulse" aria-pressed="false">Pulse</button>
+    </div>
+    <div class="group" id="palette-btns">
+      <button class="btn" data-palette="frost" aria-pressed="true">Frost</button>
+      <button class="btn" data-palette="aurora" aria-pressed="false">Aurora</button>
+      <button class="btn" data-palette="prism" aria-pressed="false">Prism</button>
+      <button class="btn" data-palette="ember" aria-pressed="false">Ember</button>
+      <button class="btn" data-palette="match" aria-pressed="false">Theme</button>
+    </div>
+    <div class="group">
+      <button class="btn primary" id="play-synth">Play Web Audio Synth</button>
+      <button class="btn" id="pause-feed" aria-pressed="false">Silence</button>
+    </div>
+  </div>
+
+  <div class="note">
+    Powered directly by the production <code>src/renderer/visualizer.js</code> &amp; <code>visualizer.css</code> injected into Antigravity.
+  </div>
+
+  <script>
+    window.__promptDjBoot = {
+      platform: 'darwin',
+      status: { state: 'listening', backend: 'demo', sampleRate: 48000 },
+      config: { enabled: true, preset: 'drift', palette: 'frost', source: 'demo', sensitivity: 1.2 },
+    };
+  </script>
+  <script src="../src/renderer/visualizer.js"></script>
+  <script>
+    (function () {
+      let mode = 'groove'; // groove | webaudio | silence
+      let dropBoost = 0;
+      let startMs = performance.now();
+      let audioCtx = null;
+      let analyser = null;
+      let synthTimer = null;
+
+      function pushGrooveFrame() {
+        const t = (performance.now() - startMs) / 1000;
+        const bpm = 122;
+        const beatPhase = ((t * bpm) / 60) % 1;
+        const barBeat = Math.floor((t * bpm) / 60) % 4;
+        const kick = Math.pow(Math.max(0, 1 - beatPhase * 3.6), 2.3) * (1 + dropBoost * 0.45);
+        const snarePhase = (beatPhase + 0.5) % 1;
+        const snare = barBeat === 1 || barBeat === 3 ? Math.pow(Math.max(0, 1 - snarePhase * 5.6), 2.7) * 0.78 : 0;
+        const hat = Math.pow(Math.max(0, 1 - (((t * bpm) / 15) % 1) * 4.8), 2.4) * 0.5;
+        const bands = [];
+        let sum = 0;
+        let wSum = 0;
+        for (let i = 0; i < 48; i++) {
+          const u = i / 47;
+          const sub = Math.exp(-u * 6.2) * (0.26 + kick * 0.74);
+          const bass = Math.exp(-(((u - 0.16) / 0.12) ** 2)) * (0.2 + 0.48 * Math.abs(Math.sin(t * 2.1 + barBeat * 0.8)));
+          const chord = Math.exp(-(((u - (0.45 + 0.09 * Math.sin(t * 0.7))) / 0.17) ** 2)) * (0.2 + 0.34 * (0.5 + 0.5 * Math.sin(t * 3.2 + i * 0.34)) + snare * 0.35);
+          const shimmer = Math.exp(-(((u - 0.78) / 0.16) ** 2)) * (0.14 + hat * 0.65 + 0.18 * (0.5 + 0.5 * Math.sin(t * 6.5 + i * 0.9)));
+          const v = Math.min(1, Math.max(0, sub + bass + chord + shimmer + dropBoost * 0.25));
+          bands.push(Math.round(v * 1000));
+          sum += v;
+          wSum += v * u;
+        }
+        dropBoost *= 0.92;
+        const rms = Math.min(1, (sum / 48) * 1.65);
+        window.__promptDjFrame([
+          Math.round(rms * 1000),
+          Math.round(Math.min(1, Math.max(rms, kick * 0.95)) * 1000),
+          Math.round(Math.min(1, Math.max(kick * 0.92, snare * 0.64)) * 1000),
+          Math.round(Math.min(1, (bands[1] + bands[3] + bands[5]) / 3000) * 1000),
+          Math.round(Math.min(1, (bands[16] + bands[20] + bands[24]) / 3000) * 1000),
+          Math.round(Math.min(1, (bands[36] + bands[40] + bands[44]) / 3000) * 1000),
+          Math.round((sum > 0.01 ? wSum / sum : 0.3) * 1000),
+          ...bands,
+        ]);
+      }
+
+      const freqBuf = new Uint8Array(256);
+      function pushWebAudioFrame() {
+        if (!analyser) return;
+        analyser.getByteFrequencyData(freqBuf);
+        const bands = [];
+        let sum = 0;
+        let wSum = 0;
+        for (let i = 0; i < 48; i++) {
+          const idx = Math.min(freqBuf.length - 1, Math.floor(Math.pow(i / 47, 1.75) * (freqBuf.length - 2)));
+          const v = Math.min(1, freqBuf[idx] / 225);
+          bands.push(Math.round(v * 1000));
+          sum += v;
+          wSum += v * (i / 47);
+        }
+        const bass = Math.min(1, (bands[0] + bands[1] + bands[2] + bands[3] + bands[4]) / 5000);
+        const mid = Math.min(1, (bands[14] + bands[18] + bands[22] + bands[26]) / 4000);
+        const high = Math.min(1, (bands[34] + bands[38] + bands[42] + bands[45]) / 4000);
+        const rms = Math.min(1, (sum / 48) * 1.55);
+        window.__promptDjFrame([
+          Math.round(rms * 1000),
+          Math.round(Math.min(1, Math.max(rms, bass * 1.25)) * 1000),
+          Math.round(Math.min(1, Math.pow(bass, 1.6)) * 1000),
+          Math.round(bass * 1000),
+          Math.round(mid * 1000),
+          Math.round(high * 1000),
+          Math.round((sum > 0.01 ? wSum / sum : 0.3) * 1000),
+          ...bands,
+        ]);
+      }
+
+      setInterval(() => {
+        if (mode === 'groove') pushGrooveFrame();
+        else if (mode === 'webaudio') pushWebAudioFrame();
+      }, 16);
+
+      function startWebAudio() {
+        if (!audioCtx) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          audioCtx = new Ctx();
+          analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 512;
+          analyser.smoothingTimeConstant = 0.65;
+          analyser.connect(audioCtx.destination);
+        }
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        if (synthTimer) clearInterval(synthTimer);
+        let step = 0;
+        const notes = [110, 110, 130.81, 146.83, 110, 164.81, 146.83, 130.81];
+        synthTimer = setInterval(() => {
+          const now = audioCtx.currentTime;
+          if (step % 2 === 0) {
+            // Warm punchy kick
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.frequency.setValueAtTime(140, now);
+            osc.frequency.exponentialRampToValueAtTime(42, now + 0.16);
+            gain.gain.setValueAtTime(0.32, now);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+            osc.connect(gain).connect(analyser);
+            osc.start(now);
+            osc.stop(now + 0.25);
+          }
+          // Soft synth bass/arp
+          const arp = audioCtx.createOscillator();
+          const f = audioCtx.createBiquadFilter();
+          const g = audioCtx.createGain();
+          arp.type = 'sawtooth';
+          arp.frequency.setValueAtTime(notes[step % notes.length] * (step % 4 === 3 ? 2 : 1), now);
+          f.type = 'lowpass';
+          f.frequency.setValueAtTime(900 + (step % 4) * 420, now);
+          g.gain.setValueAtTime(0.06, now);
+          g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+          arp.connect(f).connect(g).connect(analyser);
+          arp.start(now);
+          arp.stop(now + 0.2);
+          step++;
+        }, 240);
+      }
+
+      function stopWebAudio() {
+        if (synthTimer) {
+          clearInterval(synthTimer);
+          synthTimer = null;
+        }
+      }
+
+      document.getElementById('drop-btn').addEventListener('click', () => {
+        dropBoost = 1.0;
+        if (mode === 'silence') {
+          mode = 'groove';
+          document.getElementById('pause-feed').setAttribute('aria-pressed', 'false');
+        }
+      });
+
+      const playBtn = document.getElementById('play-synth');
+      playBtn.addEventListener('click', () => {
+        if (mode === 'webaudio') {
+          stopWebAudio();
+          mode = 'groove';
+          playBtn.textContent = 'Play Web Audio Synth';
+        } else {
+          startWebAudio();
+          mode = 'webaudio';
+          document.getElementById('pause-feed').setAttribute('aria-pressed', 'false');
+          playBtn.textContent = 'Stop Web Audio';
+        }
+      });
+
+      const pauseBtn = document.getElementById('pause-feed');
+      pauseBtn.addEventListener('click', () => {
+        stopWebAudio();
+        playBtn.textContent = 'Play Web Audio Synth';
+        if (mode === 'silence') {
+          mode = 'groove';
+          pauseBtn.setAttribute('aria-pressed', 'false');
+        } else {
+          mode = 'silence';
+          pauseBtn.setAttribute('aria-pressed', 'true');
+        }
+      });
+
+      document.getElementById('preset-btns').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-preset]');
+        if (!btn) return;
+        const p = btn.getAttribute('data-preset');
+        window.__promptDjApi.setConfig({ preset: p });
+        document.querySelectorAll('#preset-btns .btn').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+      });
+
+      document.getElementById('palette-btns').addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-palette]');
+        if (!btn) return;
+        const p = btn.getAttribute('data-palette');
+        window.__promptDjApi.setConfig({ palette: p });
+        document.querySelectorAll('#palette-btns .btn').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+      });
+
+      const themeBtn = document.getElementById('toggle-theme');
+      themeBtn.addEventListener('click', () => {
+        const html = document.documentElement;
+        const next = html.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+        html.setAttribute('data-theme', next);
+        themeBtn.textContent = next === 'light' ? 'Dark Mode' : 'Light Mode';
+        window.__promptDjApi.rescan();
+      });
+
+      const snowToggle = document.getElementById('toggle-snow');
+      const composer = document.getElementById('antigravity.agentSidePanelInputBox');
+      let savedOverlay = document.getElementById('native-snow-overlay');
+      snowToggle.addEventListener('click', () => {
+        const on = snowToggle.getAttribute('aria-pressed') === 'true';
+        if (on && savedOverlay && savedOverlay.parentNode) {
+          savedOverlay.parentNode.removeChild(savedOverlay);
+          snowToggle.setAttribute('aria-pressed', 'false');
+          snowToggle.textContent = 'Seasonal Snow: Off';
+        } else if (!on && savedOverlay) {
+          composer.insertBefore(savedOverlay, composer.firstChild);
+          snowToggle.setAttribute('aria-pressed', 'true');
+          snowToggle.textContent = 'Seasonal Snow: On';
+        }
+        window.__promptDjApi.rescan();
+      });
+    })();
+  </script>
+</body>
+</html>

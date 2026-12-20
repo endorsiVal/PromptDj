@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  test-linux:
+    name: Validate & Test (Ubuntu, Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm run validate
+      - run: npm test
+
+  macos-build:
+    name: Build Universal macOS Audio Helper & Test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate & run Node tests
+        run: |
+          npm run validate
+          npm test
+      - name: Compile universal PromptDjAudio.app (arm64 + x86_64)
+        run: node scripts/build-audio.mjs --universal
+      - name: Verify universal architecture & codesign
+        run: |
+          lipo -info bin/PromptDjAudio.app/Contents/MacOS/PromptDjAudio
+          codesign --verify --deep --strict --verbose=2 bin/PromptDjAudio.app
+          plutil -lint bin/PromptDjAudio.app/Contents/Info.plist
+      - name: Smoke test demo FFT streamer
+        run: |
+          bin/PromptDjAudio.app/Contents/MacOS/PromptDjAudio --source demo --duration 0.6 > /tmp/pdj-smoke.ndjson
+          head -n 5 /tmp/pdj-smoke.ndjson
+          node -e "
+            const fs = require('node:fs');
+            const lines = fs.readFileSync('/tmp/pdj-smoke.ndjson', 'utf8').trim().split('\n');
+            const status = JSON.parse(lines[0]);
+            if (status.type !== 'status' || status.state !== 'listening') {
+              throw new Error('Unexpected status: ' + lines[0]);
+            }
+            const frames = lines.slice(1).map((l) => JSON.parse(l)).filter((x) => x.type === 'frame');
+            if (frames.length < 15) {
+              throw new Error('Expected >= 15 demo frames in 0.6s, got ' + frames.length);
+            }
+            if (!Array.isArray(frames[0].s) || frames[0].s.length !== 48) {
+              throw new Error('Expected 48 spectrum bands');
+            }
+            console.log('Smoke test passed:', frames.length, 'frames emitted.');
+          "
+      - name: Package universal archive
+        run: |
+          mkdir -p dist
+          tar -czf dist/PromptDjAudio-macos-universal.tar.gz -C bin PromptDjAudio.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PromptDjAudio-macos-universal
+          path: dist/PromptDjAudio-macos-universal.tar.gz
+      - name: Publish Release Asset on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || gh release create "${GITHUB_REF_NAME}" --generate-notes --title "PromptDj ${GITHUB_REF_NAME}"
+          gh release upload "${GITHUB_REF_NAME}" dist/PromptDjAudio-macos-universal.tar.gz --clobber

@@ -1,0 +1,96 @@
+#!/usr/bin/osascript -l JavaScript
+/**
+ * Opt-in, 0% idle-CPU macOS LaunchAgent watcher for PromptDj.
+ *
+ * Subscribes to NSWorkspaceDidLaunchApplicationNotification (no polling loop).
+ * Only when Antigravity cold-starts without `--remote-debugging-port`, it
+ * gracefully quits and reopens it with `--remote-debugging-port=0` so you can
+ * keep clicking the regular Dock icon.
+ *
+ * Installed ONLY when the user opts in via `node scripts/enable_cdp.mjs --watcher`.
+ * Removed cleanly by `node scripts/enable_cdp.mjs --remove`.
+ */
+ObjC.import('AppKit');
+ObjC.import('Foundation');
+
+function runTool(launchPath, args) {
+  try {
+    const task = $.NSTask.alloc.init;
+    task.executableURL = $.NSURL.fileURLWithPath(launchPath);
+    task.arguments = args;
+    const pipe = $.NSPipe.pipe;
+    task.standardOutput = pipe;
+    task.standardError = $.NSPipe.pipe;
+    const errRef = Ref();
+    if (!task.launchAndReturnError(errRef)) return { ok: false, stdout: '' };
+    task.waitUntilExit;
+    const data = pipe.fileHandleForReading.readDataToEndOfFile;
+    const str = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
+    return {
+      ok: task.terminationStatus === 0,
+      stdout: str ? ObjC.unwrap(str) : '',
+    };
+  } catch {
+    return { ok: false, stdout: '' };
+  }
+}
+
+function hasCdpFlag(pid) {
+  const res = runTool('/bin/ps', ['-p', String(pid), '-o', 'command=']);
+  return res.ok && res.stdout.indexOf('--remote-debugging-port') !== -1;
+}
+
+function isOtherWatcherInstalled() {
+  const fm = $.NSFileManager.defaultManager;
+  const home = ObjC.unwrap($.NSHomeDirectory());
+  const others = [
+    home + '/Library/LaunchAgents/com.chuanban.cdp-watcher.plist',
+    home + '/Library/LaunchAgents/com.agy-open-with.cdp-watcher.plist',
+  ];
+  return others.some((p) => fm.fileExistsAtPath(p));
+}
+
+function run() {
+  if (isOtherWatcherInstalled()) return;
+  const ws = $.NSWorkspace.sharedWorkspace;
+  const nc = ws.notificationCenter;
+
+  ObjC.registerSubclass({
+    name: 'PromptDjLaunchObserver',
+    methods: {
+      'onAppLaunch:': {
+        types: ['void', ['id']],
+        implementation: function (notif) {
+          try {
+            if (isOtherWatcherInstalled()) return;
+            const info = notif.userInfo;
+            if (!info || info.isNil()) return;
+            const app = info.objectForKey($.NSWorkspaceApplicationKey);
+            if (!app || app.isNil()) return;
+            const name = ObjC.unwrap(app.localizedName || $(''));
+            const bundleURL = app.bundleURL;
+            const appPath = bundleURL && !bundleURL.isNil() ? ObjC.unwrap(bundleURL.path) : '';
+            if (!/Antigravity/i.test(name) || !appPath.endsWith('.app')) return;
+            const pid = Number(app.processIdentifier);
+            if (!pid || hasCdpFlag(pid)) return;
+
+            app.terminate;
+            const deadline = Date.now() + 5000;
+            while (!app.isTerminated && Date.now() < deadline) {
+              $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.15));
+            }
+            if (app.isTerminated) {
+              runTool('/usr/bin/open', ['-a', appPath, '--args', '--remote-debugging-port=0']);
+            }
+          } catch {
+            // Never crash observer
+          }
+        },
+      },
+    },
+  });
+
+  const observer = $.PromptDjLaunchObserver.alloc.init;
+  nc.addObserverSelectorNameObject(observer, 'onAppLaunch:', $.NSWorkspaceDidLaunchApplicationNotification, $());
+  $.NSRunLoop.currentRunLoop.run;
+}
