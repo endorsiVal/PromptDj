@@ -26,6 +26,7 @@ struct Options {
     var fps: Double = 60.0
     var bands: Int = 48
     var durationSec: Double = 0 // 0 = run until exit signal/EOF
+    var selfTest: Bool = false
 
     static func parse(_ args: [String]) -> Options {
         var opts = Options()
@@ -45,16 +46,19 @@ struct Options {
                 if i + 1 < args.count, let b = Int(args[i + 1]), b >= 16, b <= 96 { opts.bands = b; i += 1 }
             case "--duration":
                 if i + 1 < args.count, let d = Double(args[i + 1]), d >= 0 { opts.durationSec = d; i += 1 }
+            case "--self-test":
+                opts.selfTest = true
             case "--help", "-h":
                 fputs("""
                 PromptDjAudio — macOS system audio FFT streamer (zero audio stored)
                 Usage:
                   PromptDjAudio [--socket <unix-sock>] [--source auto|coreaudio|screencapturekit|demo]
                                 [--parent-pid <pid>] [--fps 60] [--bands 48] [--duration 0]
+                                [--self-test] [--version]
                 """, stdout)
                 exit(0)
             case "--version", "-v":
-                fputs("PromptDjAudio 1.0.0\n", stdout)
+                fputs("PromptDjAudio 2.0.0\n", stdout)
                 exit(0)
             default:
                 break
@@ -537,6 +541,8 @@ final class CoreAudioTapCapture: @unchecked Sendable {
     private var isRunning = false
     private let controlQueue = DispatchQueue(label: "io.github.endorsival.promptdj.coreaudio")
     private var defaultDeviceListenerBlock: AudioObjectPropertyListenerBlock?
+    private var sampleRateListenerBlock: AudioObjectPropertyListenerBlock?
+    private var monitoredOutputDeviceID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
     private var rebuildPending = false
 
     init(ringBuffer: AudioRingBuffer, writer: FrameWriter) {
@@ -561,7 +567,12 @@ final class CoreAudioTapCapture: @unchecked Sendable {
     func stop() {
         isRunning = false
         removeDefaultDeviceListener()
+        removeSampleRateListener()
         teardownTapAndAggregate()
+    }
+
+    func rebuild(silent: Bool = false) {
+        scheduleRebuild(delay: 0.05, silent: silent)
     }
 
     private func defaultOutputDeviceID() throws -> AudioObjectID {
@@ -678,9 +689,11 @@ final class CoreAudioTapCapture: @unchecked Sendable {
             teardownTapAndAggregate()
             throw NSError(domain: "PromptDjAudio", code: 15, userInfo: [NSLocalizedDescriptionKey: "AudioDeviceStart failed (OSStatus \(status))"])
         }
+        installSampleRateListener(for: outputID)
     }
 
     private func teardownTapAndAggregate() {
+        removeSampleRateListener()
         if let procID = ioProcID, aggregateID != kAudioObjectUnknown {
             AudioDeviceStop(aggregateID, procID)
             AudioDeviceDestroyIOProcID(aggregateID, procID)
@@ -719,6 +732,31 @@ final class CoreAudioTapCapture: @unchecked Sendable {
         }
     }
 
+    private func scheduleRebuild(delay: Double = 0.35, silent: Bool = false) {
+        controlQueue.async { [weak self] in
+            guard let self = self, self.isRunning, !self.rebuildPending else { return }
+            self.rebuildPending = true
+            self.controlQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self, self.isRunning else { return }
+                self.rebuildPending = false
+                if !silent {
+                    self.writer.sendStatus(state: "reconnecting", backend: "coreaudio")
+                }
+                self.teardownTapAndAggregate()
+                do {
+                    try self.setupTapAndAggregate()
+                    if !silent {
+                        self.writer.sendStatus(state: "listening", backend: "coreaudio", sampleRate: self.currentSampleRate)
+                    }
+                } catch {
+                    if !silent {
+                        self.writer.sendStatus(state: "error", backend: "coreaudio", error: error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
     private func installDefaultDeviceListener() {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
@@ -726,20 +764,7 @@ final class CoreAudioTapCapture: @unchecked Sendable {
             mElement: kAudioObjectPropertyElementMain
         )
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            guard let self = self, self.isRunning, !self.rebuildPending else { return }
-            self.rebuildPending = true
-            self.controlQueue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                guard let self = self, self.isRunning else { return }
-                self.rebuildPending = false
-                self.writer.sendStatus(state: "reconnecting", backend: "coreaudio")
-                self.teardownTapAndAggregate()
-                do {
-                    try self.setupTapAndAggregate()
-                    self.writer.sendStatus(state: "listening", backend: "coreaudio", sampleRate: self.currentSampleRate)
-                } catch {
-                    self.writer.sendStatus(state: "error", backend: "coreaudio", error: error.localizedDescription)
-                }
-            }
+            self?.scheduleRebuild(delay: 0.35, silent: false)
         }
         defaultDeviceListenerBlock = block
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, controlQueue, block)
@@ -755,6 +780,36 @@ final class CoreAudioTapCapture: @unchecked Sendable {
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, controlQueue, block)
             defaultDeviceListenerBlock = nil
         }
+    }
+
+    private func installSampleRateListener(for deviceID: AudioObjectID) {
+        removeSampleRateListener()
+        guard deviceID != kAudioObjectUnknown else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.scheduleRebuild(delay: 0.35, silent: false)
+        }
+        let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, controlQueue, block)
+        if status == noErr {
+            monitoredOutputDeviceID = deviceID
+            sampleRateListenerBlock = block
+        }
+    }
+
+    private func removeSampleRateListener() {
+        guard let block = sampleRateListenerBlock, monitoredOutputDeviceID != kAudioObjectUnknown else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectRemovePropertyListenerBlock(monitoredOutputDeviceID, &address, controlQueue, block)
+        sampleRateListenerBlock = nil
+        monitoredOutputDeviceID = AudioObjectID(kAudioObjectUnknown)
     }
 }
 
@@ -909,10 +964,58 @@ func generateDemoFrame(elapsed: Double, bandCount: Int) -> SpectrumAnalyzer.Anal
     )
 }
 
+// MARK: - Built-in vDSP FFT Self-Test (--self-test)
+
+func runSelfTest(bandCount: Int) -> Int32 {
+    let sr: Double = 48000.0
+    let fftSize = 2048
+    let targetHz: Double = 440.0
+    var samples = [Float](repeating: 0, count: fftSize)
+    for i in 0..<fftSize {
+        samples[i] = Float(sin(2.0 * Double.pi * targetHz * Double(i) / sr)) * 0.85
+    }
+    let testAnalyzer = SpectrumAnalyzer(bandCount: bandCount)
+    var frame = testAnalyzer.analyzeWindow(samples, sampleRate: sr)
+    for _ in 0..<12 {
+        frame = testAnalyzer.analyzeWindow(samples, sampleRate: sr)
+    }
+
+    let minFreq: Double = 32.0
+    let maxFreq: Double = min(16000.0, sr * 0.48)
+    let freqRatio = maxFreq / minFreq
+
+    var allFiniteInRange = (frame.bands.count == bandCount)
+    var peakBand = 0
+    var peakVal: Float = -1.0
+    for i in 0..<frame.bands.count {
+        let v = frame.bands[i]
+        if !v.isFinite || v < 0.0 || v > 1.0 {
+            allFiniteInRange = false
+        }
+        if v > peakVal {
+            peakVal = v
+            peakBand = i
+        }
+    }
+
+    let f0 = minFreq * pow(freqRatio, Double(peakBand) / Double(bandCount))
+    let f1 = minFreq * pow(freqRatio, Double(peakBand + 1) / Double(bandCount))
+    let peakHz = sqrt(f0 * f1)
+    let ok = allFiniteInRange && frame.rms > 0.35 && peakHz >= 320.0 && peakHz <= 620.0
+    let roundedRms = (Double(frame.rms) * 1000.0).rounded() / 1000.0
+    let roundedPeakHz = (peakHz * 10.0).rounded() / 10.0
+    let json = "{\"ok\":\(ok ? "true" : "false"),\"peakBand\":\(peakBand),\"peakHz\":\(roundedPeakHz),\"rms\":\(roundedRms),\"bands\":\(frame.bands.count)}"
+    fputs(json + "\n", stdout)
+    return ok ? 0 : 1
+}
+
 // MARK: - Main Entrypoint
 
 signal(SIGPIPE, SIG_IGN)
 let options = Options.parse(CommandLine.arguments)
+if options.selfTest {
+    exit(runSelfTest(bandCount: options.bands))
+}
 let writer: FrameWriter
 do {
     writer = try FrameWriter(socketPath: options.socketPath)
@@ -1028,6 +1131,7 @@ startCapture()
 
 var announcedListening = (activeBackend == "demo")
 var announcedPermNeeded = false
+var lastPermRetryTime = Date.distantPast
 var lastParentCheck = Date()
 var lastActiveSampleTime = Date()
 var lastSentSilentTime = Date.distantPast
@@ -1054,7 +1158,7 @@ timer.setEventHandler {
         return
     }
 
-    // Parent process watchdog (clean exit if Antigravity sidecar vanishes)
+    // Parent process watchdog (clean exit if Antigravity MCP host vanishes)
     if options.parentPid > 0 && now.timeIntervalSince(lastParentCheck) >= 1.0 {
         lastParentCheck = now
         if Darwin.kill(options.parentPid, 0) != 0 && errno == ESRCH {
@@ -1080,11 +1184,17 @@ timer.setEventHandler {
         writer.sendStatus(state: "listening", backend: activeBackend, sampleRate: sr)
     } else if callbacks == 0 && !announcedPermNeeded && elapsed >= 3.0 {
         announcedPermNeeded = true
+        lastPermRetryTime = now
         writer.sendStatus(
             state: "permission_needed",
             backend: activeBackend,
-            hint: "Enable PromptDj Audio in System Settings → Privacy & Security → Screen & System Audio Recording, then toggle PromptDj or restart."
+            hint: "Enable PromptDj Audio in System Settings → Privacy & Security → Screen & System Audio Recording. PromptDj will reconnect automatically."
         )
+    } else if callbacks == 0 && announcedPermNeeded && activeBackend == "coreaudio" && now.timeIntervalSince(lastPermRetryTime) >= 5.0 {
+        lastPermRetryTime = now
+        if #available(macOS 14.2, *), let tap = coreAudioTap as? CoreAudioTapCapture {
+            tap.rebuild(silent: true)
+        }
     }
 
     let result = analyzer.analyze(ringBuffer: ringBuffer)

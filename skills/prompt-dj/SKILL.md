@@ -1,50 +1,48 @@
 ---
 name: prompt-dj
 description: >-
-  Set up, customize, inspect, or troubleshoot PromptDj — the Antigravity snow bar
-  audio visualizer powered by native macOS Core Audio Process Taps. Use when the
-  user asks to configure PromptDj, switch presets/palettes, build the macOS audio
-  helper, enable CDP launching, or debug audio capture permissions.
+  Open PromptDj Studio, customize presets and palettes, inspect macOS Core Audio
+  status, or activate the Antigravity prompt snow bar audio visualizer. Use when
+  the user asks about PromptDj, audio visualization, snow bar effects, or macOS
+  System Audio Recording permissions.
 ---
 
 # PromptDj Management
 
-PromptDj turns Antigravity's seasonal snow bar above the prompt composer (`[data-testid="holiday-snow-overlay"]`) into a fluid, real-time audio visualizer — and automatically renders a matching frost rim even when Seasonal Touches is turned off or past January 1, 2027.
+PromptDj turns Antigravity's seasonal snow bar above the prompt composer (`[data-testid="holiday-snow-overlay"]`) into a fluid, real-time macOS system audio visualizer — and also ships **PromptDj Studio** (`open_studio`), an interactive side-panel and full-width MCP App that works immediately on install with zero manual setup.
 
-All audio analysis happens strictly in memory inside a tiny headless macOS helper (`PromptDjAudio.app`) with **zero** recordings, **zero** network traffic, and **zero** `.asar` patching.
+All audio analysis happens strictly in memory inside a tiny headless macOS helper (`PromptDjAudio.app` stored persistently in `${PLUGIN_DATA}` so TCC permissions survive plugin updates) with **zero** recordings, **zero** open TCP ports, and **zero** `.asar` patching.
 
-## Commands
+## Preferred MCP Tools
 
-Run from `~/.gemini/config/plugins/prompt-dj` (or the repository root):
+Use PromptDj's built-in MCP tools whenever possible:
 
-1. **Check status** (installation, CDP endpoint, audio helper, saved config):
-   ```bash
-   node scripts/install.mjs --status
-   ```
-2. **Build or download the macOS audio helper (`PromptDjAudio.app`)**:
-   ```bash
-   node scripts/build-audio.mjs
-   ```
-   Pass `--universal` to compile an `arm64` + `x86_64` binary, or `--download` to fetch the prebuilt release archive without Xcode Command Line Tools.
-3. **Enable zero-patch CDP launching** (one-time):
-   ```bash
-   node scripts/enable_cdp.mjs
-   ```
-   Creates `~/Applications/Antigravity (PromptDj).app`. Users who prefer clicking the regular Dock icon can opt into the 0%-CPU LaunchAgent watcher with `--watcher`. Undo anytime with `--remove`.
-4. **Update visualizer settings** in `~/.gemini/antigravity/sidecar_data/prompt-dj/bridge/data/config.json`:
+1. **`open_studio`** — Opens the interactive **PromptDj Studio** live visualizer and macOS control deck inside Antigravity. Optionally accepts `preset`, `palette`, and `source`.
+2. **`get_status`** — Returns audio capture state (`listening`, `provisioning_audio`, `permission_needed`, `demo`), active backend/sample rate, helper readiness, CDP snow-bar status, and current config.
+3. **`configure`** — Live-updates visualizer settings:
    - `preset`: `"drift"` | `"flurry"` | `"aurora"` | `"pulse"`
    - `palette`: `"frost"` | `"aurora"` | `"prism"` | `"ember"` | `"match"`
    - `source`: `"auto"` | `"system"` | `"demo"` | `"off"`
    - `sensitivity`: `0.4` – `2.6` (default `1.15`)
    - `snowParticles`: `true` | `false`
    - `keepBarWhenSnowOff`: `true` | `false`
+   - `enabled`: `true` | `false`
+4. **`setup_macos`** — Runs one-click setup or recovery:
+   - `action: "provision_audio"` (compiles or downloads SHA-256-verified `PromptDjAudio.app` into `${PLUGIN_DATA}`; pass `force: true` to rebuild)
+   - `action: "open_audio_settings"` (opens **System Settings → Privacy & Security → Screen & System Audio Recording**)
+   - `action: "restart_audio"` (retries live capture)
+   - `action: "enable_snow_bar"` (creates zero-patch `~/Applications/Antigravity (PromptDj).app`; pass `watcher: true` for opt-in 0%-CPU LaunchAgent watcher)
+   - `action: "remove_snow_bar_launcher"` (cleanly removes launcher/watcher)
 
 ## macOS Audio Permission Troubleshooting
 
-If PromptDj shows **Grant Audio**:
-1. Open **System Settings → Privacy & Security → Screen & System Audio Recording**.
-   (Direct shortcut: `open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"`)
-2. Enable **PromptDj Audio** (`PromptDjAudio.app`).
-3. Toggle the plugin off and on under **Plugins → Installed**, or restart Antigravity.
+1. PromptDj automatically builds or downloads `PromptDjAudio.app` on first macOS startup (no CLI commands needed).
+2. If status reports **`permission_needed`**, call `setup_macos` with `action: "open_audio_settings"` and guide the user to toggle **PromptDj Audio** on.
+3. Once toggled on, `PromptDjAudio.app` retries automatically every 5 seconds and reconnects without restarting Antigravity (or call `setup_macos` with `action: "restart_audio"` for an immediate retry).
+4. On Linux/Windows (or if macOS helper setup is temporarily unavailable), PromptDj smoothly runs in **Demo** groove mode.
 
-If no audio helper is built yet (or on Linux/Windows), PromptDj smoothly runs in **Demo** groove mode so the visualizer can still be previewed immediately.
+## CLI Fallback (Optional)
+
+From the installed plugin directory (`~/.gemini/config/plugins/prompt-dj`):
+- `node scripts/install.mjs --status` — inspect diagnostics JSON
+- `node scripts/enable_cdp.mjs --remove` — remove optional snow-bar launcher/watcher

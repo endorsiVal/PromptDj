@@ -1,14 +1,16 @@
 /**
  * Audio stream controller for PromptDj.
  *
- * On macOS with PromptDjAudio.app installed:
- *   Creates a private (0600) Unix domain socket and launches PromptDjAudio.app
- *   via LaunchServices (`open -g -n -a ...`) so macOS TCC attributes the System
- *   Audio Recording permission properly to PromptDj Audio.
+ * On macOS:
+ *   Automatically provisions `${PLUGIN_DATA}/PromptDjAudio.app` if missing or
+ *   outdated (zero manual CLI steps), creates a private (0600) Unix domain socket,
+ *   and launches PromptDjAudio.app via LaunchServices (`open -g -n -a ...`) so macOS
+ *   TCC attributes System Audio Recording cleanly to PromptDj Audio.
  *
- * When the native helper is unavailable, on non-macOS systems, or when the user
- * picks Demo mode:
+ * On Linux/Windows, when the helper is unavailable, or in Demo mode:
  *   Emits smooth synthetic 60 FPS groove frames via `generateDemoFrame`.
+ *
+ * Strictly zero stdout writes so MCP stdio framing stays pure.
  */
 import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -17,7 +19,8 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateDemoFrame, parseAudioMessage } from '../core/audio_math.mjs';
-import { resolveAudioHelper } from './runtime.mjs';
+import { ensureMacAudioHelper, isHelperFresh } from './audio_provisioner.mjs';
+import { appendBridgeLog, getStateDir, resolveAudioHelper } from './runtime.mjs';
 
 export function buildHelperSocketPath(pid = process.pid) {
   // Keep path short for macOS 104-byte sun_path limit.
@@ -27,11 +30,19 @@ export function buildHelperSocketPath(pid = process.pid) {
 }
 
 export class AudioStreamClient extends EventEmitter {
-  constructor({ pluginRoot, source = 'auto', fps = 60 } = {}) {
+  constructor({
+    pluginRoot,
+    stateDir = getStateDir(),
+    source = 'auto',
+    fps = 60,
+    autoProvision = true,
+  } = {}) {
     super();
     this.pluginRoot = pluginRoot;
+    this.stateDir = stateDir;
     this.source = source;
     this.fps = fps;
+    this.autoProvision = autoProvision;
     this.server = null;
     this.clientSocket = null;
     this.socketPath = null;
@@ -42,6 +53,9 @@ export class AudioStreamClient extends EventEmitter {
     this.stopped = true;
     this.restartTimer = null;
     this.restartAttempts = 0;
+    this.provisionPromise = null;
+    this.latestFrame = null;
+    this.latestFrameAt = 0;
     this.status = {
       state: 'idle',
       backend: 'none',
@@ -65,17 +79,32 @@ export class AudioStreamClient extends EventEmitter {
       return;
     }
 
-    const helper = resolveAudioHelper(this.pluginRoot);
+    const helper = resolveAudioHelper(this.pluginRoot, this.stateDir);
+    const needsProvision =
+      process.platform === 'darwin' &&
+      this.autoProvision &&
+      (!helper || (helper.location === 'plugin_data' && !isHelperFresh({ pluginRoot: this.pluginRoot, stateDir: this.stateDir })));
+
+    if (needsProvision) {
+      this._provisionAndStart();
+      return;
+    }
+
     if (!helper) {
       if (this.source === 'system') {
         this._setStatus({
           state: 'missing_helper',
           backend: 'none',
-          hint: 'Run "npm run build:audio" (or "node scripts/build-audio.mjs") to build PromptDjAudio.app.',
+          hint: 'Use PromptDj Studio → Setup macOS Audio (or run `node scripts/build-audio.mjs`) to install PromptDjAudio.app.',
           error: 'Native macOS audio helper is not installed yet.',
         });
       } else {
-        this._startDemo('demo_fallback', 'Native audio helper not built — running Demo groove. Run /prompt-dj to enable live Mac audio.');
+        this._startDemo(
+          'demo_fallback',
+          process.platform === 'darwin'
+            ? 'Native audio helper not installed — running Demo groove. Open PromptDj Studio to set up live Mac audio.'
+            : 'Live system audio capture targets macOS — running Demo groove.',
+        );
       }
       return;
     }
@@ -86,6 +115,92 @@ export class AudioStreamClient extends EventEmitter {
     }
 
     this._startNativeHelper(helper);
+  }
+
+  async provisionNow({ force = false } = {}) {
+    if (process.platform !== 'darwin') {
+      return { ok: false, skipped: true, reason: 'non-darwin', helper: null };
+    }
+    this._setStatus({
+      state: 'provisioning_audio',
+      backend: 'none',
+      hint: 'Setting up native macOS system audio engine (one-time)...',
+      error: '',
+    });
+    const res = await ensureMacAudioHelper({
+      pluginRoot: this.pluginRoot,
+      stateDir: this.stateDir,
+      force,
+      onProgress: (msg) => {
+        if (!this.stopped) {
+          this._setStatus({ state: 'provisioning_audio', backend: 'none', hint: msg, error: '' });
+        }
+      },
+    });
+    if (!this.stopped && res.ok && this.source !== 'off' && this.source !== 'demo') {
+      this._startNativeHelper(res.helper);
+    } else if (!this.stopped && !res.ok) {
+      if (this.source === 'auto') {
+        this._startDemo('demo_fallback', `${res.error || 'Could not install macOS helper'} — running Demo groove.`);
+      } else {
+        this._setStatus({
+          state: 'missing_helper',
+          backend: 'none',
+          hint: 'Install Xcode Command Line Tools (`xcode-select --install`) or check internet access, then retry.',
+          error: res.error || 'Provisioning failed',
+        });
+      }
+    }
+    return res;
+  }
+
+  _provisionAndStart() {
+    if (this.provisionPromise) return;
+    this._setStatus({
+      state: 'provisioning_audio',
+      backend: 'none',
+      hint: 'Setting up native macOS system audio engine (one-time)...',
+      error: '',
+    });
+
+    this.provisionPromise = ensureMacAudioHelper({
+      pluginRoot: this.pluginRoot,
+      stateDir: this.stateDir,
+      onProgress: (msg) => {
+        if (!this.stopped) {
+          this._setStatus({ state: 'provisioning_audio', backend: 'none', hint: msg, error: '' });
+        }
+      },
+    })
+      .then((res) => {
+        this.provisionPromise = null;
+        if (this.stopped || this.source === 'off' || this.source === 'demo') return;
+        if (res.ok && res.helper) {
+          appendBridgeLog(this.stateDir, `Audio helper ready via ${res.method}`);
+          this._startNativeHelper(res.helper);
+          return;
+        }
+        if (this.source === 'auto') {
+          this._startDemo('demo_fallback', `${res.error || 'macOS helper unavailable'} — running Demo groove.`);
+        } else {
+          this._setStatus({
+            state: 'missing_helper',
+            backend: 'none',
+            hint: 'Install Xcode Command Line Tools (`xcode-select --install`) or click Setup Mac Audio in PromptDj Studio.',
+            error: res.error || 'Native audio helper could not be provisioned.',
+          });
+        }
+      })
+      .catch((err) => {
+        this.provisionPromise = null;
+        if (this.stopped) return;
+        appendBridgeLog(this.stateDir, `Unexpected provision error: ${err.message}`);
+        if (this.source === 'auto') {
+          this._startDemo('demo_fallback', `${err.message} — running Demo groove.`);
+        } else {
+          this._setStatus({ state: 'missing_helper', backend: 'none', error: err.message });
+        }
+      });
   }
 
   setSource(nextSource) {
@@ -116,6 +231,12 @@ export class AudioStreamClient extends EventEmitter {
     this.emit('status', this.status);
   }
 
+  _recordFrame(frame) {
+    this.latestFrame = frame;
+    this.latestFrameAt = Date.now();
+    this.emit('frame', frame);
+  }
+
   _startDemo(backend = 'demo', hint = '') {
     this._stopActive();
     this.demoStart = Date.now();
@@ -124,7 +245,7 @@ export class AudioStreamClient extends EventEmitter {
     this.demoTimer = setInterval(() => {
       if (this.stopped) return;
       const elapsed = (Date.now() - this.demoStart) / 1000;
-      this.emit('frame', generateDemoFrame(elapsed));
+      this._recordFrame(generateDemoFrame(elapsed));
     }, intervalMs);
     this.demoTimer.unref?.();
   }
@@ -224,7 +345,7 @@ export class AudioStreamClient extends EventEmitter {
       if (parsed.type === 'status') {
         this._setStatus(parsed);
       } else if (parsed.type === 'frame') {
-        this.emit('frame', parsed);
+        this._recordFrame(parsed);
       }
     }
   }

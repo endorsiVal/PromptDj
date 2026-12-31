@@ -343,16 +343,36 @@
 
   function statusSummary() {
     const st = audioStatus.state || 'idle';
-    if (!config.enabled || config.source === 'off') return { label: 'Paused', dot: 'paused', attention: false };
-    if (st === 'listening') return { label: 'Live', dot: 'listening', attention: false };
-    if (st === 'demo') return { label: audioStatus.backend === 'demo_fallback' ? 'Demo' : 'Demo', dot: 'demo', attention: false };
-    if (st === 'permission_needed') return { label: 'Grant Audio', dot: 'permission_needed', attention: true };
-    if (st === 'missing_helper') return { label: 'Helper', dot: 'missing_helper', attention: true };
-    if (st === 'error') return { label: 'Audio Err', dot: 'error', attention: true };
-    if (st === 'reconnecting' || st === 'requesting_permission' || st === 'starting') {
-      return { label: 'Connecting', dot: 'listening', attention: false };
+    if (!config.enabled || config.source === 'off') return { label: 'Paused', dot: 'paused', attention: false, detail: 'Visualization paused' };
+    const sr = audioStatus.sampleRate ? ` · ${Math.round(audioStatus.sampleRate / 1000)} kHz` : '';
+    if (st === 'listening') {
+      const be = audioStatus.backend === 'coreaudio' ? 'Core Audio Process Tap' : audioStatus.backend === 'screencapturekit' ? 'ScreenCaptureKit' : 'Live Audio';
+      return { label: 'Live', dot: 'listening', attention: false, detail: `${be}${sr}` };
     }
-    return { label: 'Ready', dot: 'paused', attention: false };
+    if (st === 'demo') {
+      return {
+        label: 'Demo',
+        dot: 'demo',
+        attention: false,
+        detail: audioStatus.backend === 'demo_fallback' ? 'Demo Groove (fallback)' : 'Demo Groove',
+      };
+    }
+    if (st === 'provisioning_audio') {
+      return { label: 'Preparing Mac Audio…', dot: 'provisioning_audio', attention: false, detail: 'Setting up macOS audio helper…' };
+    }
+    if (st === 'permission_needed') {
+      return { label: 'Grant Audio', dot: 'permission_needed', attention: true, detail: 'Waiting for System Audio Recording permission' };
+    }
+    if (st === 'missing_helper') {
+      return { label: 'Helper', dot: 'missing_helper', attention: true, detail: 'Native macOS helper not installed yet' };
+    }
+    if (st === 'error') {
+      return { label: 'Audio Err', dot: 'error', attention: true, detail: audioStatus.error || 'Audio capture error' };
+    }
+    if (st === 'reconnecting' || st === 'requesting_permission' || st === 'starting') {
+      return { label: 'Connecting', dot: 'listening', attention: false, detail: 'Connecting to macOS audio…' };
+    }
+    return { label: 'Ready', dot: 'paused', attention: false, detail: 'Ready' };
   }
 
   function buildControls(composerEl) {
@@ -451,6 +471,11 @@
     hdr.appendChild(badge);
     popover.appendChild(hdr);
 
+    const engineLine = document.createElement('div');
+    engineLine.className = 'pdj-engine-detail';
+    engineLine.textContent = info.detail;
+    popover.appendChild(engineLine);
+
     // Preset row
     const presetRow = document.createElement('div');
     presetRow.className = 'pdj-row';
@@ -512,19 +537,37 @@
     popover.appendChild(sensRow);
 
     // Hint box for permission / missing helper
-    if (audioStatus.hint || audioStatus.state === 'permission_needed') {
+    if (audioStatus.hint || audioStatus.state === 'permission_needed' || audioStatus.state === 'missing_helper') {
       const hintBox = document.createElement('div');
       hintBox.className = 'pdj-hint';
       const msg = document.createElement('div');
       msg.textContent = audioStatus.hint || 'Allow PromptDj Audio under System Settings → Privacy & Security → Screen & System Audio Recording.';
       hintBox.appendChild(msg);
-      if (platform === 'darwin' && audioStatus.state === 'permission_needed') {
-        const openBtn = document.createElement('button');
-        openBtn.type = 'button';
-        openBtn.className = 'pdj-action-btn';
-        openBtn.textContent = 'Open System Settings';
-        openBtn.addEventListener('click', () => callRpc('openAudioSettings'));
-        hintBox.appendChild(openBtn);
+      if (audioStatus.state === 'permission_needed') {
+        const actions = document.createElement('div');
+        actions.className = 'pdj-hint-actions';
+        if (platform === 'darwin') {
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'pdj-action-btn';
+          openBtn.textContent = 'Open System Settings';
+          openBtn.addEventListener('click', () => callRpc('openAudioSettings'));
+          actions.appendChild(openBtn);
+        }
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'pdj-action-btn pdj-action-btn-secondary';
+        retryBtn.textContent = 'Retry Live Audio';
+        retryBtn.addEventListener('click', () => callRpc('restartAudio'));
+        actions.appendChild(retryBtn);
+        hintBox.appendChild(actions);
+      } else if (platform === 'darwin' && audioStatus.state === 'missing_helper') {
+        const setupBtn = document.createElement('button');
+        setupBtn.type = 'button';
+        setupBtn.className = 'pdj-action-btn';
+        setupBtn.textContent = 'Setup Mac Audio';
+        setupBtn.addEventListener('click', () => callRpc('provisionAudio'));
+        hintBox.appendChild(setupBtn);
       }
       popover.appendChild(hintBox);
     }

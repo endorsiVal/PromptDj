@@ -1,7 +1,7 @@
 {
   "name": "prompt-dj",
-  "version": "1.0.0",
-  "description": "Public Antigravity plugin that turns the prompt box snow bar into a fluid macOS system audio visualizer.",
+  "version": "2.0.0",
+  "description": "Public Antigravity Marketplace plugin that turns the prompt box snow bar into a fluid macOS system audio visualizer with a built-in Studio MCP App.",
   "type": "module",
   "private": true,
   "license": "MIT",
@@ -17,6 +17,8 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "validate": "node scripts/install.mjs --validate",
+    "package": "node scripts/package-marketplace.mjs",
+    "mcp": "node scripts/mcp-server.mjs",
     "build:audio": "node scripts/build-audio.mjs",
     "setup": "node scripts/install.mjs",
     "enable-cdp": "node scripts/enable_cdp.mjs",

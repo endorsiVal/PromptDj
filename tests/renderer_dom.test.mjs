@@ -213,3 +213,34 @@ test('visualizer mounts fallback snow bar when Seasonal Snow overlay is absent',
   const after = dom.composers[0].children.find((c) => c.getAttribute('data-promptdj-snow-bar') === '1');
   assert.equal(after, undefined, 'expected fallback snow bar removed on destroy');
 });
+
+test('visualizer shows Preparing Mac Audio state and Retry Live Audio button on permission_needed', () => {
+  const dom = createMockDom({ withNativeSnow: true, composerCount: 1 });
+  vm.runInNewContext(VISUALIZER_JS, dom.ctx);
+
+  const collectText = (el) => {
+    let out = el.textContent || '';
+    for (const c of el.children || []) out += ' ' + collectText(c);
+    return out;
+  };
+
+  dom.ctx.__promptDjState({
+    config: { enabled: true, source: 'auto' },
+    status: { state: 'provisioning_audio', backend: 'none', hint: 'Compiling native macOS audio helper...' },
+    platform: 'darwin',
+  });
+  assert.match(collectText(dom.composers[0]), /Preparing Mac Audio/);
+
+  dom.ctx.__promptDjState({
+    config: { enabled: true, source: 'auto' },
+    status: { state: 'permission_needed', backend: 'coreaudio', hint: 'Grant permission in System Settings.' },
+    platform: 'darwin',
+  });
+  const text = collectText(dom.composers[0]);
+  assert.match(text, /Grant Audio/);
+  assert.match(text, /Open System Settings/);
+  assert.match(text, /Retry Live Audio/);
+
+  dom.ctx.__promptDjDestroy();
+});
+

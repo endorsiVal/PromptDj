@@ -5,20 +5,28 @@
  * renderer snow-bar visualizer (`visualizer.css` + `visualizer.js`), bridges
  * settings/status RPC via Runtime.addBinding('__promptDjRpc'), and streams
  * compact 60 FPS FFT frames without opening any TCP listening port.
+ *
+ * Strictly zero stdout writes so MCP stdio framing stays pure.
  */
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
+import { enableSnowBarCdp, macLauncherPath, removeSnowBarCdp } from '../../scripts/enable_cdp.mjs';
 import { isFrameSilent, packFrameArray } from '../core/audio_math.mjs';
 import { normalizeConfig } from '../core/config.mjs';
 import { AudioStreamClient } from './audio_client.mjs';
 import { discoverCdpEndpoint, fetchJsonList, selectAntigravityTargets } from './cdp_discovery.mjs';
 import {
   DEFAULT_PLUGIN_ROOT,
+  appendBridgeLog,
   getStateDir,
+  isMacWatcherInstalled,
+  isOtherCdpPatchInstalled,
   loadConfig,
   openMacAudioPrivacySettings,
+  readPluginVersion,
+  resolveAudioHelper,
   saveConfig,
 } from './runtime.mjs';
 import { CdpSession } from './ws_client.mjs';
@@ -67,8 +75,16 @@ function startLanguageServerWatchdog(onExit) {
   return () => clearInterval(timer);
 }
 
-export function startBridge({ managedBySidecar = false, pluginRoot = DEFAULT_PLUGIN_ROOT } = {}) {
-  const stateDir = getStateDir();
+export function startBridge({
+  managedBySidecar = false,
+  pluginRoot = DEFAULT_PLUGIN_ROOT,
+  stateDir = getStateDir(),
+  enableCdp = true,
+  notifyNoCdp = false,
+  exitOnShutdown = false,
+  autoProvision = true,
+} = {}) {
+  const version = readPluginVersion(pluginRoot);
   let config = loadConfig(stateDir);
   const { css, js } = readRendererAssets(pluginRoot);
   const sessions = new Map(); // targetId -> CdpSession
@@ -78,12 +94,60 @@ export function startBridge({ managedBySidecar = false, pluginRoot = DEFAULT_PLU
   let lastSilentPush = 0;
   let pollTimer = null;
   let stopWatchdog = () => {};
+  let latestEndpoint = null;
 
   const audio = new AudioStreamClient({
     pluginRoot,
+    stateDir,
     source: config.enabled ? config.source : 'off',
     fps: config.fpsCap,
+    autoProvision,
   });
+
+  function buildCdpStatus() {
+    const endpoint = latestEndpoint || (enableCdp ? discoverCdpEndpoint() : null);
+    return {
+      enabled: enableCdp,
+      available: Boolean(endpoint),
+      connected: sessions.size > 0,
+      targetCount: sessions.size,
+      port: endpoint ? endpoint.port : null,
+      launcherInstalled: process.platform === 'darwin' ? existsSync(macLauncherPath()) : false,
+      watcherInstalled: isMacWatcherInstalled(),
+      otherCdpPatch: isOtherCdpPatchInstalled(),
+    };
+  }
+
+  function getState() {
+    const helper = resolveAudioHelper(pluginRoot, stateDir);
+    return {
+      ok: true,
+      version,
+      config: { ...config },
+      status: { ...audio.status },
+      platform: process.platform,
+      cdp: buildCdpStatus(),
+      helper: helper ? { kind: helper.kind, location: helper.location, path: helper.appBundle || helper.executable } : null,
+      pluginRoot,
+      stateDir,
+    };
+  }
+
+  function getLatestFrame() {
+    const frame = audio.latestFrame;
+    const active = Boolean(frame && !isFrameSilent(frame));
+    return {
+      ok: true,
+      frame: frame || null,
+      packed: frame ? packFrameArray(frame) : null,
+      active,
+      updatedAt: audio.latestFrameAt || 0,
+      status: { ...audio.status },
+      config: { ...config },
+      cdp: buildCdpStatus(),
+      platform: process.platform,
+    };
+  }
 
   function pushStateToAll() {
     const payload = JSON.stringify({
@@ -95,6 +159,53 @@ export function startBridge({ managedBySidecar = false, pluginRoot = DEFAULT_PLU
     for (const session of sessions.values()) {
       session.sendQuiet('Runtime.evaluate', { expression: expr });
     }
+  }
+
+  function applyConfig(partial = {}) {
+    const prevEnabled = config.enabled;
+    const prevSource = config.source;
+    config = saveConfig(normalizeConfig({ ...config, ...(partial || {}) }), stateDir);
+    if (!config.enabled) {
+      audio.setSource('off');
+    } else if (!prevEnabled || prevSource !== config.source) {
+      audio.setSource(config.source);
+    }
+    pushStateToAll();
+    return getState();
+  }
+
+  function restartAudio() {
+    audio.setSource(config.enabled ? config.source : 'off');
+    audio.start();
+    return getState();
+  }
+
+  async function provisionAudio({ force = false } = {}) {
+    const res = await audio.provisionNow({ force: Boolean(force) });
+    return { ...res, state: getState() };
+  }
+
+  async function setupMacos({ action, watcher = false, force = false } = {}) {
+    if (action === 'provision_audio') {
+      return provisionAudio({ force });
+    }
+    if (action === 'open_audio_settings') {
+      const opened = await openMacAudioPrivacySettings();
+      return { ok: opened, action, message: opened ? 'Opened System Settings → Screen & System Audio Recording.' : 'Audio settings shortcut is only available on macOS.', state: getState() };
+    }
+    if (action === 'restart_audio') {
+      return { ...restartAudio(), action, message: 'Restarted PromptDj audio engine.' };
+    }
+    if (action === 'enable_snow_bar') {
+      const res = enableSnowBarCdp({ watcher: Boolean(watcher), force: Boolean(force), stateDir, pluginRoot });
+      if (enableCdp) void pollOnce();
+      return { ...res, action, state: getState() };
+    }
+    if (action === 'remove_snow_bar_launcher') {
+      const res = removeSnowBarCdp();
+      return { ...res, action, message: res.removed.length ? `Removed ${res.removed.length} launcher item(s).` : 'No launcher items found.', state: getState() };
+    }
+    return { ok: false, error: `Unknown setup action: ${String(action)}`, state: getState() };
   }
 
   audio.on('status', () => {
@@ -145,25 +256,16 @@ export function startBridge({ managedBySidecar = false, pluginRoot = DEFAULT_PLU
 
     try {
       if (action === 'getState') {
-        result = { ok: true, config, status: audio.status, platform: process.platform };
+        result = getState();
       } else if (action === 'setConfig') {
-        const prevEnabled = config.enabled;
-        const prevSource = config.source;
-        config = saveConfig(normalizeConfig({ ...config, ...(params || {}) }), stateDir);
-        if (!config.enabled) {
-          audio.setSource('off');
-        } else if (!prevEnabled || prevSource !== config.source) {
-          audio.setSource(config.source);
-        }
-        pushStateToAll();
-        result = { ok: true, config, status: audio.status };
+        result = applyConfig(params || {});
       } else if (action === 'restartAudio') {
-        audio.setSource(config.enabled ? config.source : 'off');
-        audio.start();
-        result = { ok: true, status: audio.status };
+        result = restartAudio();
       } else if (action === 'openAudioSettings') {
         const opened = await openMacAudioPrivacySettings();
         result = { ok: opened };
+      } else if (action === 'provisionAudio') {
+        result = await provisionAudio({ force: Boolean(params?.force) });
       } else {
         result = { ok: false, error: `Unknown RPC action: ${String(action)}` };
       }
@@ -206,21 +308,23 @@ export function startBridge({ managedBySidecar = false, pluginRoot = DEFAULT_PLU
 
       await injectTarget(session);
       pushStateToAll();
-    } catch {
+      appendBridgeLog(stateDir, `Attached CDP target ${target.id}`);
+    } catch (err) {
+      appendBridgeLog(stateDir, `Failed to attach CDP target ${target.id}: ${err.message}`);
       session.close();
       sessions.delete(target.id);
     }
   }
 
   function maybeNotifyNoCdp() {
-    if (notifiedNoCdp || process.env.PROMPTDJ_NO_NOTIFY === '1') return;
+    if (!notifyNoCdp || notifiedNoCdp || process.env.PROMPTDJ_NO_NOTIFY === '1') return;
     notifiedNoCdp = true;
     if (process.platform === 'darwin') {
       execFile(
         '/usr/bin/osascript',
         [
           '-e',
-          'display notification "Run node scripts/enable_cdp.mjs once so PromptDj can animate the prompt snow bar." with title "PromptDj"',
+          'display notification "Open PromptDj Studio to activate the prompt snow bar visualizer." with title "PromptDj"',
         ],
         () => {},
       );
@@ -228,8 +332,9 @@ export function startBridge({ managedBySidecar = false, pluginRoot = DEFAULT_PLU
   }
 
   async function pollOnce() {
-    if (shuttingDown) return;
+    if (shuttingDown || !enableCdp) return;
     const endpoint = discoverCdpEndpoint();
+    latestEndpoint = endpoint;
     if (!endpoint) {
       maybeNotifyNoCdp();
       schedulePoll(POLL_NO_CDP_MS);
@@ -261,7 +366,7 @@ export function startBridge({ managedBySidecar = false, pluginRoot = DEFAULT_PLU
   }
 
   function schedulePoll(ms) {
-    if (shuttingDown) return;
+    if (shuttingDown || !enableCdp) return;
     if (pollTimer) clearTimeout(pollTimer);
     pollTimer = setTimeout(() => {
       void pollOnce();
@@ -282,17 +387,31 @@ export function startBridge({ managedBySidecar = false, pluginRoot = DEFAULT_PLU
       setTimeout(() => session.close(), 60);
     }
     sessions.clear();
-    setTimeout(() => process.exit(0), 180).unref?.();
+    if (exitOnShutdown) {
+      setTimeout(() => process.exit(0), 180).unref?.();
+    }
   }
 
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
+  if (exitOnShutdown) {
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
+  }
   if (managedBySidecar) {
     stopWatchdog = startLanguageServerWatchdog(shutdown);
   }
 
   audio.start();
-  void pollOnce();
+  if (enableCdp) void pollOnce();
 
-  return { shutdown, audio, sessions };
+  return {
+    shutdown,
+    audio,
+    sessions,
+    getState,
+    getLatestFrame,
+    setConfig: applyConfig,
+    restartAudio,
+    provisionAudio,
+    setupMacos,
+  };
 }

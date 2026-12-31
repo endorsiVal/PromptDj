@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   test-linux:
-    name: Validate & Test (Ubuntu, Node ${{ matrix.node }})
+    name: Validate, Test & Package (Ubuntu, Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -24,6 +24,25 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm run validate
       - run: npm test
+      - run: npm run package
+      - name: Verify Marketplace zip contents and 0755 script bits
+        run: |
+          python3 -c "
+          import glob, zipfile
+          zips = glob.glob('dist/PromptDj-plugin-v*.zip')
+          assert len(zips) == 1, f'Expected 1 bundle zip, got {zips}'
+          with zipfile.ZipFile(zips[0]) as zf:
+              names = zf.namelist()
+              for req in ['plugin.json', 'mcp_config.json', 'README.md', 'assets/logo.svg', 'scripts/mcp-server.mjs', 'skills/prompt-dj/SKILL.md']:
+                  assert req in names, f'Missing {req} in {zips[0]}'
+              for forbidden in ['tests/', 'demo/', '.github/', 'sidecars/']:
+                  assert not any(n.startswith(forbidden) for n in names), f'Unexpected {forbidden} in {zips[0]}'
+              for info in zf.infolist():
+                  if info.filename.startswith('scripts/'):
+                      mode = (info.external_attr >> 16) & 0o777
+                      assert mode & 0o111, f'{info.filename} missing executable bit (mode={oct(mode)})'
+          print('Verified Marketplace bundle:', zips[0])
+          "
 
   macos-build:
     name: Build Universal macOS Audio Helper & Test
@@ -33,17 +52,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Validate & run Node tests
+      - name: Validate, test & package Marketplace bundle
         run: |
           npm run validate
           npm test
+          npm run package
       - name: Compile universal PromptDjAudio.app (arm64 + x86_64)
-        run: node scripts/build-audio.mjs --universal
-      - name: Verify universal architecture & codesign
+        run: node scripts/build-audio.mjs --universal --out bin
+      - name: Verify universal architecture, codesign, plist, and version
         run: |
           lipo -info bin/PromptDjAudio.app/Contents/MacOS/PromptDjAudio
           codesign --verify --deep --strict --verbose=2 bin/PromptDjAudio.app
           plutil -lint bin/PromptDjAudio.app/Contents/Info.plist
+          bin/PromptDjAudio.app/Contents/MacOS/PromptDjAudio --version | grep -q "2.0.0"
+      - name: Run 440Hz Accelerate vDSP FFT --self-test
+        run: |
+          OUT=$(bin/PromptDjAudio.app/Contents/MacOS/PromptDjAudio --self-test)
+          echo "$OUT"
+          node -e "
+            const res = JSON.parse(process.argv[1]);
+            if (!res.ok || res.bands !== 48 || !(res.rms > 0.35) || res.peakHz < 320 || res.peakHz > 620) {
+              throw new Error('FFT self-test failed: ' + process.argv[1]);
+            }
+            console.log('440Hz FFT self-test passed:', res);
+          " "$OUT"
       - name: Smoke test demo FFT streamer
         run: |
           bin/PromptDjAudio.app/Contents/MacOS/PromptDjAudio --source demo --duration 0.6 > /tmp/pdj-smoke.ndjson
@@ -64,18 +96,60 @@ jobs:
             }
             console.log('Smoke test passed:', frames.length, 'frames emitted.');
           "
-      - name: Package universal archive
+      - name: Verify read-only PLUGIN_ROOT auto-provisioning and cache hit into PLUGIN_DATA
+        run: |
+          node --input-type=module -e "
+            import assert from 'node:assert/strict';
+            import { execFileSync } from 'node:child_process';
+            import { cpSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+            import { tmpdir } from 'node:os';
+            import { join } from 'node:path';
+            import { ensureMacAudioHelper } from './src/bridge/audio_provisioner.mjs';
+
+            const roRoot = mkdtempSync(join(tmpdir(), 'pdj-ro-root-'));
+            const dataDir = mkdtempSync(join(tmpdir(), 'pdj-data-'));
+            try {
+              cpSync('plugin.json', join(roRoot, 'plugin.json'));
+              cpSync('native', join(roRoot, 'native'), { recursive: true });
+              execFileSync('chmod', ['-R', 'a-w', roRoot]);
+
+              const first = await ensureMacAudioHelper({ pluginRoot: roRoot, stateDir: dataDir, allowDownload: false });
+              assert.equal(first.ok, true, first.error);
+              assert.equal(first.method, 'compiled');
+              const mtime1 = statSync(first.helper.executable).mtimeMs;
+
+              const second = await ensureMacAudioHelper({ pluginRoot: roRoot, stateDir: dataDir, allowDownload: false });
+              assert.equal(second.ok, true);
+              assert.equal(second.method, 'cached');
+              const mtime2 = statSync(second.helper.executable).mtimeMs;
+              assert.equal(mtime1, mtime2, 'cached helper must preserve binary identity for macOS TCC');
+              console.log('Read-only PLUGIN_ROOT auto-provisioning & cache test passed.');
+            } finally {
+              execFileSync('chmod', ['-R', 'u+w', roRoot]);
+              rmSync(roRoot, { recursive: true, force: true });
+              rmSync(dataDir, { recursive: true, force: true });
+            }
+          "
+      - name: Package universal archive and SHA-256 checksum
         run: |
           mkdir -p dist
           tar -czf dist/PromptDjAudio-macos-universal.tar.gz -C bin PromptDjAudio.app
+          (cd dist && shasum -a 256 PromptDjAudio-macos-universal.tar.gz > PromptDjAudio-macos-universal.tar.gz.sha256)
+          cat dist/PromptDjAudio-macos-universal.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: PromptDjAudio-macos-universal
-          path: dist/PromptDjAudio-macos-universal.tar.gz
-      - name: Publish Release Asset on tag push
+          path: |
+            dist/PromptDjAudio-macos-universal.tar.gz
+            dist/PromptDjAudio-macos-universal.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PromptDj-marketplace-plugin
+          path: dist/PromptDj-plugin-v*.zip
+      - name: Publish Release Assets on tag push
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || gh release create "${GITHUB_REF_NAME}" --generate-notes --title "PromptDj ${GITHUB_REF_NAME}"
-          gh release upload "${GITHUB_REF_NAME}" dist/PromptDjAudio-macos-universal.tar.gz --clobber
+          gh release upload "${GITHUB_REF_NAME}" dist/PromptDjAudio-macos-universal.tar.gz dist/PromptDjAudio-macos-universal.tar.gz.sha256 dist/PromptDj-plugin-v*.zip --clobber

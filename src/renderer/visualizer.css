@@ -135,6 +135,17 @@
   box-shadow: 0 0 8px rgba(251, 191, 36, 0.85);
 }
 
+.pdj-dot[data-state="provisioning_audio"] {
+  background: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.78);
+  animation: pdj-dot-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes pdj-dot-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
 .pdj-dot[data-state="paused"] {
   background: #64748b;
   box-shadow: none;
@@ -289,3 +300,22 @@
 .pdj-action-btn:hover {
   filter: brightness(1.08);
 }
+
+.pdj-engine-detail {
+  font-size: 10.5px;
+  opacity: 0.72;
+  margin-top: -5px;
+}
+
+.pdj-hint-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pdj-action-btn-secondary {
+  background: rgba(148, 163, 184, 0.2);
+  color: inherit;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+}
+

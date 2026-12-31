@@ -2,13 +2,13 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "prompt-dj",
   "displayName": "PromptDj",
-  "version": "1.0.0",
-  "description": "Turns the Antigravity prompt snow bar into a fluid, real-time macOS system audio visualizer with zero external dependencies.",
+  "version": "2.0.0",
+  "description": "Turn the Antigravity prompt snow bar into a fluid, real-time macOS system audio visualizer with a built-in Studio deck and zero virtual drivers.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Set up PromptDj and enable the live macOS audio visualizer",
-    "Check PromptDj status and switch the visualizer preset to Aurora",
-    "Diagnose PromptDj audio permissions or preview in Demo mode"
+    "Open PromptDj Studio to preview and customize my audio snow bar",
+    "Check PromptDj macOS audio status and switch preset to Aurora",
+    "Activate PromptDj on my Antigravity prompt snow bar"
   ],
   "author": {
     "name": "endorsiVal",
@@ -25,7 +25,7 @@
     "macos",
     "core-audio",
     "music",
-    "sidecar",
+    "mcp-app",
     "ui"
   ]
 }

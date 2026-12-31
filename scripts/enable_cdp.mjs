@@ -4,11 +4,8 @@
  * (`--remote-debugging-port=0`) so PromptDj can animate the prompt snow bar without
  * patching Antigravity's `.app` bundle or `.asar` archive.
  *
- * Usage:
- *   node scripts/enable_cdp.mjs            # macOS launcher app (zero background process) / Linux .desktop override
- *   node scripts/enable_cdp.mjs --watcher  # macOS opt-in 0%-CPU LaunchAgent watcher
- *   node scripts/enable_cdp.mjs --status   # inspect current setup
- *   node scripts/enable_cdp.mjs --remove   # cleanly remove launcher, watcher, and overrides
+ * Exports programmatic functions (`enableSnowBarCdp`, `removeSnowBarCdp`,
+ * `getCdpSetupStatus`, `buildWatcherPlist`) for use by the PromptDj MCP server.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,9 +14,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   WATCHER_LAUNCH_AGENT_LABEL,
-  WATCHER_LOG_PATH,
   WATCHER_PLIST_PATH,
   ensureStateDir,
+  getWatcherLogPath,
   isMacWatcherInstalled,
   isOtherCdpPatchInstalled,
   removeWatcherLaunchAgent,
@@ -43,7 +40,7 @@ function escapeXml(str) {
 export function buildWatcherPlist({
   label = WATCHER_LAUNCH_AGENT_LABEL,
   scriptPath = join(PLUGIN_ROOT, 'scripts', 'mac_cdp_watcher.jxa'),
-  logPath = WATCHER_LOG_PATH,
+  logPath = getWatcherLogPath(),
 } = {}) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -83,27 +80,34 @@ export function linuxDesktopPath(home = homedir()) {
   return join(home, '.local', 'share', 'applications', 'antigravity-promptdj.desktop');
 }
 
-function createMacLauncher(appTarget = '/Applications/Antigravity.app') {
-  const launcher = macLauncherPath();
+export function createMacLauncher(appTarget = '/Applications/Antigravity.app', { home = homedir() } = {}) {
+  const launcher = macLauncherPath(home);
   mkdirSync(dirname(launcher), { recursive: true });
   rmSync(launcher, { recursive: true, force: true });
   const script = `do shell script "open -a " & quoted form of "${appTarget}" & " --args ${CDP_FLAG}"`;
-  execFileSync('/usr/bin/osacompile', ['-o', launcher, '-e', script], { stdio: 'inherit' });
-  console.log(`Created launcher: ${launcher}`);
-  console.log('Launch Antigravity via Spotlight or double-click that launcher to enable PromptDj.');
+  execFileSync('/usr/bin/osacompile', ['-o', launcher, '-e', script], { stdio: 'ignore' });
+  return { ok: true, mode: 'mac_launcher', path: launcher, message: `Created launcher at ${launcher}` };
 }
 
-function installMacWatcher() {
-  ensureStateDir();
+export function installMacWatcher({ stateDir, pluginRoot = PLUGIN_ROOT } = {}) {
+  ensureStateDir(stateDir);
   mkdirSync(dirname(WATCHER_PLIST_PATH), { recursive: true });
-  writeFileSync(WATCHER_PLIST_PATH, buildWatcherPlist(), 'utf8');
-  execFileSync('/bin/launchctl', ['unload', '-w', WATCHER_PLIST_PATH], { stdio: 'ignore' });
-  execFileSync('/bin/launchctl', ['load', '-w', WATCHER_PLIST_PATH], { stdio: 'inherit' });
-  console.log(`Installed LaunchAgent watcher: ${WATCHER_PLIST_PATH}`);
+  const plist = buildWatcherPlist({
+    scriptPath: join(pluginRoot, 'scripts', 'mac_cdp_watcher.jxa'),
+    logPath: getWatcherLogPath(stateDir),
+  });
+  writeFileSync(WATCHER_PLIST_PATH, plist, 'utf8');
+  try {
+    execFileSync('/bin/launchctl', ['unload', '-w', WATCHER_PLIST_PATH], { stdio: 'ignore' });
+  } catch {
+    // Ignore unload errors when installing for the first time
+  }
+  execFileSync('/bin/launchctl', ['load', '-w', WATCHER_PLIST_PATH], { stdio: 'ignore' });
+  return { ok: true, mode: 'mac_watcher', path: WATCHER_PLIST_PATH, message: `Installed LaunchAgent watcher at ${WATCHER_PLIST_PATH}` };
 }
 
-function installLinuxDesktop() {
-  const target = linuxDesktopPath();
+export function installLinuxDesktop({ home = homedir() } = {}) {
+  const target = linuxDesktopPath(home);
   mkdirSync(dirname(target), { recursive: true });
   const body = `[Desktop Entry]
 Type=Application
@@ -115,72 +119,94 @@ Categories=Development;
 ${LINUX_MARKER}
 `;
   writeFileSync(target, body, 'utf8');
-  console.log(`Created desktop entry: ${target}`);
+  return { ok: true, mode: 'linux_desktop', path: target, message: `Created desktop entry at ${target}` };
 }
 
-function status() {
-  const launcherExists = existsSync(macLauncherPath());
+export function getCdpSetupStatus({ home = homedir() } = {}) {
+  const launcherExists = existsSync(macLauncherPath(home));
   const watcherExists = isMacWatcherInstalled();
-  const linuxExists = existsSync(linuxDesktopPath());
-  const otherPatch = isOtherCdpPatchInstalled();
+  const linuxExists = existsSync(linuxDesktopPath(home));
+  const otherPatch = isOtherCdpPatchInstalled(home);
   return {
     platform: process.platform,
-    macLauncher: launcherExists ? macLauncherPath() : null,
+    macLauncher: launcherExists ? macLauncherPath(home) : null,
     macWatcher: watcherExists ? WATCHER_PLIST_PATH : null,
-    linuxDesktop: linuxExists ? linuxDesktopPath() : null,
+    linuxDesktop: linuxExists ? linuxDesktopPath(home) : null,
     otherCdpPatchDetected: otherPatch,
   };
 }
 
-function removeAll() {
-  let removed = [];
-  if (existsSync(macLauncherPath())) {
-    rmSync(macLauncherPath(), { recursive: true, force: true });
-    removed.push(macLauncherPath());
+export function enableSnowBarCdp({
+  watcher = false,
+  force = false,
+  appTarget = '/Applications/Antigravity.app',
+  stateDir,
+  pluginRoot = PLUGIN_ROOT,
+  home = homedir(),
+} = {}) {
+  if (isOtherCdpPatchInstalled(home) && !force) {
+    return {
+      ok: true,
+      skipped: true,
+      mode: 'existing_cdp_patch',
+      message: 'Another Antigravity CDP launcher/watcher is already installed; skipped duplicate setup.',
+    };
+  }
+  if (process.platform === 'darwin') {
+    if (watcher) return installMacWatcher({ stateDir, pluginRoot });
+    return createMacLauncher(appTarget, { home });
+  }
+  if (process.platform === 'linux') {
+    return installLinuxDesktop({ home });
+  }
+  return {
+    ok: false,
+    mode: 'manual',
+    message: `Add "${CDP_FLAG}" to your Antigravity shortcut manually on ${process.platform}.`,
+  };
+}
+
+export function removeSnowBarCdp({ home = homedir() } = {}) {
+  const removed = [];
+  if (existsSync(macLauncherPath(home))) {
+    rmSync(macLauncherPath(home), { recursive: true, force: true });
+    removed.push(macLauncherPath(home));
   }
   if (removeWatcherLaunchAgent()) {
     removed.push(WATCHER_PLIST_PATH);
   }
-  if (existsSync(linuxDesktopPath())) {
-    const content = readFileSync(linuxDesktopPath(), 'utf8');
+  if (existsSync(linuxDesktopPath(home))) {
+    const content = readFileSync(linuxDesktopPath(home), 'utf8');
     if (content.includes(LINUX_MARKER)) {
-      rmSync(linuxDesktopPath(), { force: true });
-      removed.push(linuxDesktopPath());
+      rmSync(linuxDesktopPath(home), { force: true });
+      removed.push(linuxDesktopPath(home));
     }
   }
-  console.log(removed.length ? `Removed:\n- ${removed.join('\n- ')}` : 'Nothing to remove.');
+  return { ok: true, removed };
 }
 
 function main() {
   const args = process.argv.slice(2);
   if (args.includes('--status')) {
-    console.log(JSON.stringify(status(), null, 2));
+    console.log(JSON.stringify(getCdpSetupStatus(), null, 2));
     return;
   }
   if (args.includes('--remove')) {
-    removeAll();
+    const res = removeSnowBarCdp();
+    console.log(res.removed.length ? `Removed:\n- ${res.removed.join('\n- ')}` : 'Nothing to remove.');
     return;
   }
 
-  const force = args.includes('--force');
-  if (isOtherCdpPatchInstalled() && !force) {
-    console.log('Another Antigravity CDP launcher/watcher is already installed; skipping duplicate setup.');
-    console.log('Pass --force if you still want to create PromptDj\'s launcher.');
-    return;
-  }
-
-  if (process.platform === 'darwin') {
-    if (args.includes('--watcher')) {
-      installMacWatcher();
-    } else {
-      const appIdx = args.indexOf('--app');
-      const targetApp = appIdx !== -1 && args[appIdx + 1] ? args[appIdx + 1] : '/Applications/Antigravity.app';
-      createMacLauncher(targetApp);
-    }
-  } else if (process.platform === 'linux') {
-    installLinuxDesktop();
-  } else {
-    console.log(`Add "${CDP_FLAG}" to your Antigravity shortcut manually on ${process.platform}.`);
+  const appIdx = args.indexOf('--app');
+  const appTarget = appIdx !== -1 && args[appIdx + 1] ? args[appIdx + 1] : '/Applications/Antigravity.app';
+  const res = enableSnowBarCdp({
+    watcher: args.includes('--watcher'),
+    force: args.includes('--force'),
+    appTarget,
+  });
+  console.log(res.message);
+  if (res.mode === 'mac_launcher') {
+    console.log('Launch Antigravity via Spotlight or double-click that launcher to enable PromptDj.');
   }
 }
 
